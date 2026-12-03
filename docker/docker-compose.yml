@@ -1,0 +1,65 @@
+# Print service. One API process that submits raw .prn files to the CUPS
+# queues on this machine. The host CUPS socket is mounted in so lp is a
+# local client. printers.allow is mounted so a queue can be added with
+# ./deploy.sh --restart.
+
+name: docker-print-service
+
+services:
+  print-service:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        PYTHON_IMAGE: ${PYTHON_IMAGE:-public.ecr.aws/docker/library/python:3.12-slim}
+    image: print-service:local
+    container_name: print-service
+    restart: always
+    env_file: .env
+    environment:
+      TZ: Asia/Jakarta
+      API_KEY: ${API_KEY:?API_KEY is required}
+      CUPS_SERVER: ${CUPS_SERVER:-/run/cups/cups.sock}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
+      IDEMPOTENCY_TTL_HOURS: ${IDEMPOTENCY_TTL_HOURS:-24}
+      DATA_DIR: /data
+      PRINTERS_FILE: /app/printers.allow
+    ports:
+      - "${PRINT_PORT:-8048}:8048"
+    volumes:
+      # Do not let Compose create a directory here when cupsd is down.
+      # A directory at this path stops cupsd from creating the socket later.
+      - type: bind
+        source: ${CUPS_SOCKET:-/run/cups/cups.sock}
+        target: /run/cups/cups.sock
+        bind:
+          create_host_path: false
+      - print-data:/data
+      - type: bind
+        source: ./printers.allow
+        target: /app/printers.allow
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - b2b-print
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8048/healthz')",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+volumes:
+  print-data:
+
+networks:
+  b2b-print:
+    name: b2b-print
+    external: true

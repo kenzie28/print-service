@@ -1,0 +1,415 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Deploy the print service.
+# =============================================================================
+# Builds and starts the API that submits raw .prn files to the CUPS queues
+# on this machine. The host socket (default /run/cups/cups.sock) is mounted
+# into the container. Idempotency data is kept in the print-data volume.
+#
+# Usage:
+#   ./deploy.sh              # build the image and start
+#   ./deploy.sh --build      # same as a normal start; rebuilds the image
+#   ./deploy.sh --down       # stop and remove the container (keeps the volume)
+#   ./deploy.sh --restart    # restart the container without rebuilding
+#   ./deploy.sh --status     # show container status
+#   ./deploy.sh --logs       # follow logs (Ctrl+C to stop)
+#   ./deploy.sh --help
+#
+# Prerequisites: Docker with the Compose plugin, and cupsd on this machine.
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
+cd "${SCRIPT_DIR}"
+
+ENV_FILE="${SCRIPT_DIR}/.env"
+ENV_EXAMPLE="${SCRIPT_DIR}/.env.example"
+COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
+COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-docker-print-service}"
+
+DO_BUILD=false
+DO_DOWN=false
+DO_RESTART=false
+DO_STATUS=false
+DO_LOGS=false
+
+usage() {
+    sed -n '2,20p' "${SCRIPT_PATH}" | sed 's/^# \?//'
+    exit 0
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --build|-b)
+            DO_BUILD=true
+            shift
+            ;;
+        --down|-d)
+            DO_DOWN=true
+            shift
+            ;;
+        --restart|-r)
+            DO_RESTART=true
+            shift
+            ;;
+        --status|-s)
+            DO_STATUS=true
+            shift
+            ;;
+        --logs|-l)
+            DO_LOGS=true
+            shift
+            ;;
+        --help|-h)
+            usage
+            ;;
+        -*)
+            echo "Unknown option: $1"
+            echo "Use --help for usage."
+            exit 1
+            ;;
+        *)
+            echo "Error: unexpected argument: $1"
+            echo "Use --help for usage."
+            exit 1
+            ;;
+    esac
+done
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo "Error: docker is not installed."
+    exit 1
+fi
+
+if ! docker info >/dev/null 2>&1; then
+    echo "Error: Docker daemon is not running."
+    exit 1
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+    echo "Error: Docker Compose plugin is not available."
+    exit 1
+fi
+
+compose() {
+    docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" "$@"
+}
+
+env_value() {
+    local key="$1"
+    local default="${2:-}"
+    local value=""
+    if [[ -f "${ENV_FILE}" ]]; then
+        value="$(grep -E "^${key}=" "${ENV_FILE}" | head -n1 | cut -d'=' -f2- || true)"
+    fi
+    echo "${value:-${default}}"
+}
+
+set_env_var() {
+    local key="$1"
+    local value="$2"
+    if grep -qE "^${key}=" "${ENV_FILE}"; then
+        sed -i.bak "s|^${key}=.*|${key}=${value}|" "${ENV_FILE}" && rm -f "${ENV_FILE}.bak"
+    else
+        echo "${key}=${value}" >> "${ENV_FILE}"
+    fi
+}
+
+ensure_env_var() {
+    local key="$1"
+    local generated_value="$2"
+    if [[ -n "$(env_value "${key}")" ]]; then
+        return
+    fi
+    set_env_var "${key}" "${generated_value}"
+    echo "==> Generated a random value for ${key} in docker/.env"
+}
+
+ensure_env_default() {
+    local key="$1"
+    local default_value="$2"
+    if [[ -n "$(env_value "${key}")" ]]; then
+        return
+    fi
+    set_env_var "${key}" "${default_value}"
+    echo "==> Set ${key}=${default_value} in docker/.env"
+}
+
+random_hex() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 32
+    else
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+    fi
+}
+
+pull_image() {
+    local image="$1"
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        echo "==> Pulling ${image} (attempt ${attempt}/5)..."
+        if docker pull "${image}"; then
+            return 0
+        fi
+        echo "    pull failed, retrying in $((attempt * 5))s..."
+        sleep $((attempt * 5))
+    done
+    return 1
+}
+
+ensure_image() {
+    local ecr_image="$1"
+    local hub_image="$2"
+    if docker image inspect "${ecr_image}" >/dev/null 2>&1; then
+        echo "==> Using local image ${ecr_image}"
+        return 0
+    fi
+    if docker image inspect "${hub_image}" >/dev/null 2>&1; then
+        echo "==> Tagging local ${hub_image} as ${ecr_image}"
+        docker tag "${hub_image}" "${ecr_image}"
+        return 0
+    fi
+    if pull_image "${ecr_image}"; then
+        return 0
+    fi
+    echo "==> ECR pull failed; trying Docker Hub ${hub_image}..."
+    if pull_image "${hub_image}"; then
+        docker tag "${hub_image}" "${ecr_image}"
+        return 0
+    fi
+    echo "Error: could not pull ${ecr_image} or ${hub_image}." >&2
+    echo "Check outbound HTTPS to public.ecr.aws and registry-1.docker.io." >&2
+    return 1
+}
+
+enforce_restart_always() {
+    local ids
+    ids="$(compose ps -aq)"
+    if [[ -z "${ids}" ]]; then
+        echo "WARNING: no containers found to set restart=always."
+        return
+    fi
+    # shellcheck disable=SC2086
+    docker update --restart=always ${ids} >/dev/null
+    echo "==> Restart policy:"
+    # shellcheck disable=SC2086
+    docker inspect --format '  {{slice .Name 1}} {{.HostConfig.RestartPolicy.Name}}' ${ids}
+}
+
+require_env_file() {
+    if [[ ! -f "${ENV_FILE}" ]]; then
+        echo "Error: docker/.env not found. Run ./deploy.sh first."
+        exit 1
+    fi
+}
+
+load_env_exports() {
+    API_KEY="$(env_value API_KEY)"
+    PRINT_PORT="$(env_value PRINT_PORT 8048)"
+    CUPS_SOCKET="$(env_value CUPS_SOCKET /run/cups/cups.sock)"
+    CUPS_SERVER="$(env_value CUPS_SERVER /run/cups/cups.sock)"
+    MAX_UPLOAD_BYTES="$(env_value MAX_UPLOAD_BYTES 20971520)"
+    IDEMPOTENCY_TTL_HOURS="$(env_value IDEMPOTENCY_TTL_HOURS 24)"
+    PYTHON_IMAGE="$(env_value PYTHON_IMAGE public.ecr.aws/docker/library/python:3.12-slim)"
+    export API_KEY PRINT_PORT CUPS_SOCKET CUPS_SERVER MAX_UPLOAD_BYTES IDEMPOTENCY_TTL_HOURS PYTHON_IMAGE
+}
+
+require_cups_socket() {
+    if [[ ! -S "${CUPS_SOCKET}" ]]; then
+        echo "Error: CUPS socket ${CUPS_SOCKET} is not present." >&2
+        echo "Run this on the machine where the printers are already in CUPS." >&2
+        echo "Check: ls -l ${CUPS_SOCKET}" >&2
+        exit 1
+    fi
+}
+
+PRINT_NETWORK="b2b-print"
+BACKEND_ENV="$(cd "${SCRIPT_DIR}/../.." && pwd)/docker/.env"
+
+ensure_print_network() {
+    if docker network inspect "${PRINT_NETWORK}" >/dev/null 2>&1; then
+        return
+    fi
+    echo "==> Creating Docker network ${PRINT_NETWORK}"
+    docker network create "${PRINT_NETWORK}"
+}
+
+sync_backend_key() {
+    local key="$1"
+    if [[ -z "${key}" || ! -f "${BACKEND_ENV}" ]]; then
+        return
+    fi
+    if grep -qE '^PRINT_SERVICE_URL=' "${BACKEND_ENV}"; then
+        sed -i.bak 's|^PRINT_SERVICE_URL=.*|PRINT_SERVICE_URL=http://print-service:8048|' "${BACKEND_ENV}" && rm -f "${BACKEND_ENV}.bak"
+    else
+        echo 'PRINT_SERVICE_URL=http://print-service:8048' >> "${BACKEND_ENV}"
+    fi
+    local current=""
+    current="$(grep -E '^PRINT_SERVICE_API_KEY=' "${BACKEND_ENV}" | head -n1 | cut -d= -f2- | tr -d '\r' || true)"
+    if [[ -z "${current}" ]]; then
+        if grep -qE '^PRINT_SERVICE_API_KEY=' "${BACKEND_ENV}"; then
+            sed -i.bak "s|^PRINT_SERVICE_API_KEY=.*|PRINT_SERVICE_API_KEY=${key}|" "${BACKEND_ENV}" && rm -f "${BACKEND_ENV}.bak"
+        else
+            echo "PRINT_SERVICE_API_KEY=${key}" >> "${BACKEND_ENV}"
+        fi
+        echo "==> Wrote PRINT_SERVICE_API_KEY into docker/.env"
+    elif [[ "${current}" != "${key}" ]]; then
+        sed -i.bak "s|^PRINT_SERVICE_API_KEY=.*|PRINT_SERVICE_API_KEY=${key}|" "${BACKEND_ENV}" && rm -f "${BACKEND_ENV}.bak"
+        echo "==> Updated PRINT_SERVICE_API_KEY in docker/.env to match API_KEY"
+    fi
+}
+
+wait_for_health() {
+    local port="$1"
+    local attempt
+    echo ""
+    echo "==> Waiting for http://127.0.0.1:${port}/healthz"
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "    WARNING: curl is not installed; skipped the HTTP check."
+        return 0
+    fi
+    for attempt in $(seq 1 30); do
+        if curl -fsS "http://127.0.0.1:${port}/healthz" >/dev/null 2>&1; then
+            echo "    healthz OK"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "    FAIL: /healthz did not become ready. CUPS may be refusing the socket." >&2
+    compose logs --tail 80 print-service >&2 || true
+    exit 1
+}
+
+print_urls() {
+    local port
+    port="$(env_value PRINT_PORT 8048)"
+    echo ""
+    echo "=============================================="
+    echo "Deploy complete!"
+    echo "=============================================="
+    echo ""
+    echo "  Print API:  http://localhost:${port}/api/print"
+    echo "  Health:     http://localhost:${port}/healthz"
+    echo "  Printers:   http://localhost:${port}/api/printers"
+    echo ""
+    echo "Callers send X-Api-Key. The value is API_KEY in docker/.env."
+    echo "A normal start rebuilds the app image. --build does the same."
+    echo ""
+    echo "Useful commands:"
+    echo "  ./deploy.sh --status"
+    echo "  ./deploy.sh --logs"
+    echo "  ./deploy.sh --restart"
+    echo "  ./deploy.sh --down"
+    echo "=============================================="
+}
+
+if [[ "${DO_STATUS}" == true ]]; then
+    require_env_file
+    load_env_exports
+    compose ps
+    echo ""
+    ids="$(compose ps -aq)"
+    if [[ -n "${ids}" ]]; then
+        echo "Restart policies:"
+        # shellcheck disable=SC2086
+        docker inspect --format '  {{slice .Name 1}} {{.HostConfig.RestartPolicy.Name}}' ${ids}
+    fi
+    exit 0
+fi
+
+if [[ "${DO_LOGS}" == true ]]; then
+    require_env_file
+    load_env_exports
+    compose logs -f
+    exit 0
+fi
+
+if [[ "${DO_DOWN}" == true ]]; then
+    require_env_file
+    load_env_exports
+    echo "==> Stopping the print service..."
+    compose down
+    echo "Container stopped. The idempotency volume was kept."
+    exit 0
+fi
+
+if [[ ! -f "${ENV_FILE}" ]]; then
+    if [[ ! -f "${ENV_EXAMPLE}" ]]; then
+        echo "Error: neither docker/.env nor docker/.env.example found."
+        exit 1
+    fi
+    echo "==> Creating docker/.env from .env.example..."
+    cp "${ENV_EXAMPLE}" "${ENV_FILE}"
+fi
+
+ensure_env_var "API_KEY" "$(random_hex)"
+ensure_env_default "PRINT_PORT" "8048"
+ensure_env_default "CUPS_SOCKET" "/run/cups/cups.sock"
+ensure_env_default "CUPS_SERVER" "/run/cups/cups.sock"
+ensure_env_default "MAX_UPLOAD_BYTES" "20971520"
+ensure_env_default "IDEMPOTENCY_TTL_HOURS" "24"
+ensure_env_default "PYTHON_IMAGE" "public.ecr.aws/docker/library/python:3.12-slim"
+load_env_exports
+ensure_print_network
+sync_backend_key "${API_KEY}"
+require_cups_socket
+
+if [[ "${DO_RESTART}" == true ]]; then
+    echo "==> Restarting the print service..."
+    compose up -d --no-build --remove-orphans
+    compose restart
+    enforce_restart_always
+    wait_for_health "${PRINT_PORT}"
+    compose ps
+    print_urls
+    exit 0
+fi
+
+if [[ ! -f "${SCRIPT_DIR}/printers.allow" ]]; then
+    echo "Error: docker/printers.allow is missing." >&2
+    exit 1
+fi
+
+echo "=============================================="
+echo "Deploying print service"
+echo "=============================================="
+echo "API:    http://localhost:$(env_value PRINT_PORT 8048)"
+echo "CUPS:   ${CUPS_SOCKET}"
+if [[ "${DO_BUILD}" == true ]]; then
+    echo "Mode:   --build"
+else
+    echo "Mode:   build and start"
+fi
+echo "=============================================="
+
+echo "==> Ensuring the Python base image is present..."
+ensure_image "${PYTHON_IMAGE}" "python:3.12-slim"
+
+echo "==> Building the app image..."
+if docker compose build --help 2>/dev/null | grep -Eq -- '--pull.*(never|missing)'; then
+    compose build --pull never
+else
+    compose build
+fi
+
+echo "==> Starting the container..."
+set +e
+compose up -d --remove-orphans --no-build
+up_status=$?
+set -e
+if [[ "${up_status}" -ne 0 ]]; then
+    echo "==> Container did not start cleanly. Recent logs:" >&2
+    compose logs --tail 80 print-service >&2 || true
+    exit 1
+fi
+
+enforce_restart_always
+
+wait_for_health "${PRINT_PORT}"
+
+echo ""
+echo "==> Service status:"
+compose ps
+print_urls

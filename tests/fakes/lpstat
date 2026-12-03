@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+import sys
+
+from cups_state import accepting_line, job_line, printer_line, select_jobs, update_state
+
+
+def parse_args(args):
+    completed = False
+    action = None
+    dest = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "-W":
+            if index + 1 < len(args):
+                completed = args[index + 1] == "completed"
+                index += 2
+                continue
+            index += 1
+            continue
+        if arg in ("-r", "-p", "-a", "-o"):
+            action = arg
+            if arg != "-r" and index + 1 < len(args) and not args[index + 1].startswith("-"):
+                dest = args[index + 1]
+                index += 2
+                continue
+            index += 1
+            continue
+        dest = arg
+        index += 1
+    return action, dest, completed
+
+
+def main() -> None:
+    action, dest, completed = parse_args(sys.argv[1:])
+    outcome = {"code": 1, "stdout": "", "stderr": "lpstat: unknown arguments.\n"}
+
+    def mutate(state):
+        running = bool(state.get("scheduler_running", False))
+        if action == "-r":
+            if running:
+                outcome["code"] = 0
+                outcome["stdout"] = "scheduler is running\n"
+                outcome["stderr"] = ""
+            else:
+                outcome["stdout"] = "scheduler is not running\n"
+                outcome["stderr"] = ""
+            return
+        if not running:
+            outcome["stderr"] = "lpstat: Scheduler is not running.\n"
+            return
+        printers = state.get("printers", {})
+        if action == "-p":
+            if not printers and dest is None:
+                outcome["stderr"] = "lpstat: No destinations added.\n"
+                return
+            if dest is not None and dest not in printers:
+                outcome["stderr"] = f'lpstat: Invalid destination name in list "{dest}".\n'
+                return
+            chosen = [dest] if dest is not None else list(printers)
+            outcome["code"] = 0
+            outcome["stdout"] = "".join(printer_line(name, printers[name]) + "\n" for name in chosen)
+            outcome["stderr"] = ""
+            return
+        if action == "-a":
+            if not printers and dest is None:
+                outcome["stderr"] = "lpstat: No destinations added.\n"
+                return
+            if dest is not None and dest not in printers:
+                outcome["stderr"] = f'lpstat: Invalid destination name in list "{dest}".\n'
+                return
+            chosen = [dest] if dest is not None else list(printers)
+            outcome["code"] = 0
+            outcome["stdout"] = "".join(accepting_line(name, printers[name]) + "\n" for name in chosen)
+            outcome["stderr"] = ""
+            return
+        if action == "-o":
+            jobs = state.get("jobs_completed" if completed else "jobs_active", [])
+            selected, invalid = select_jobs(dest, jobs, printers)
+            if invalid:
+                outcome["stderr"] = f'lpstat: Invalid destination name in list "{dest}".\n'
+                return
+            outcome["code"] = 0
+            outcome["stdout"] = "".join(job_line(job) + "\n" for job in selected)
+            outcome["stderr"] = ""
+            return
+
+    update_state(mutate)
+    sys.stdout.write(outcome["stdout"])
+    sys.stderr.write(outcome["stderr"])
+    sys.exit(outcome["code"])
+
+
+if __name__ == "__main__":
+    main()

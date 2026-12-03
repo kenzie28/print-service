@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+from cups_state import update_state
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    outcome = {"code": 1, "stdout": "", "stderr": "lp failed.\n"}
+
+    def mutate(state):
+        file_size = -1
+        if args:
+            candidate = Path(args[-1])
+            if candidate.is_file():
+                file_size = candidate.stat().st_size
+        state.setdefault("invocations", []).append(
+            {
+                "argv": args,
+                "cups_server": os.environ.get("CUPS_SERVER", ""),
+                "file_size": file_size,
+            }
+        )
+        if not state.get("scheduler_running", False):
+            outcome["stderr"] = "lp: Scheduler is not running.\n"
+            return
+        failure = state.get("lp_fail") or ""
+        if failure:
+            outcome["stderr"] = failure if failure.endswith("\n") else failure + "\n"
+            return
+        printer = ""
+        if "-d" in args:
+            printer = args[args.index("-d") + 1]
+        printers = state.get("printers", {})
+        if printer not in printers:
+            outcome["stderr"] = "lp: The printer or class does not exist.\n"
+            return
+        number = int(state.get("next_job", 1))
+        state["next_job"] = number + 1
+        job_id = f"{printer}-{number}"
+        state.setdefault("jobs_active", []).append(job_id)
+        outcome["code"] = 0
+        outcome["stdout"] = f"request id is {job_id} (1 file(s))\n"
+        outcome["stderr"] = ""
+
+    update_state(mutate)
+    sys.stdout.write(outcome["stdout"])
+    sys.stderr.write(outcome["stderr"])
+    sys.exit(outcome["code"])
+
+
+if __name__ == "__main__":
+    main()

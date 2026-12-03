@@ -1,0 +1,27 @@
+# Pin-printer queues this service is allowed to submit raw .prn jobs to.
+# Edit this file and run ./deploy.sh --restart to pick up a new queue.
+# Do not add lx_ayu_webserver or EPSON_L5290_Series. Those are driverless
+# queues and will garble a raw dot-matrix .prn.
+
+# Epson 9-pin
+lx-ati
+lx-ayu
+lx-diana
+lx-eka
+lx-erni
+lx-fitri
+lx-indah
+lx-lisa
+lx-mindo
+lx-nardi
+lx-nurul
+lx-parni
+lx-pbb
+lx-ratna
+lx-risti
+lx-salsa
+lx-lely
+lx-lili
+
+# Epson 24-pin
+LQ-Minar
