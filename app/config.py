@@ -54,7 +54,7 @@ class Settings:
         data_default = REPO_ROOT / "data"
         printers_default = REPO_ROOT / "docker" / "printers.allow"
         return cls(
-            api_key=os.environ.get("API_KEY", ""),
+            api_key=os.environ.get("API_KEY", "").strip(),
             cups_server=os.environ.get("CUPS_SERVER", "/run/cups/cups.sock"),
             max_upload_bytes=_positive_int("MAX_UPLOAD_BYTES", 20 * 1024 * 1024),
             idempotency_ttl_hours=_positive_int("IDEMPOTENCY_TTL_HOURS", 24),

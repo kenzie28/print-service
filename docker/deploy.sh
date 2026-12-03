@@ -226,7 +226,30 @@ require_cups_socket() {
 }
 
 PRINT_NETWORK="b2b-print"
-BACKEND_ENV="$(cd "${SCRIPT_DIR}/../.." && pwd)/docker/.env"
+
+# This repo is deployed beside b2b-system, not inside it. The nested path
+# still works when print-service lives in that checkout.
+find_backend_env() {
+    local candidate
+    local -a candidates=()
+    if [[ -n "${BACKEND_ENV_FILE:-}" ]]; then
+        candidates+=("${BACKEND_ENV_FILE}")
+    fi
+    candidates+=(
+        "${SCRIPT_DIR}/../../docker/.env"
+        "${SCRIPT_DIR}/../../b2b-system/docker/.env"
+        "${SCRIPT_DIR}/../../konsinyasi/docker/.env"
+        "/root/b2b-system/docker/.env"
+        "/root/konsinyasi/docker/.env"
+    )
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "${candidate}" ]] && grep -qE '^(DJANGO_SECRET_KEY|MYSQL_DATABASE|PRINT_SERVICE_API_KEY)=' "${candidate}"; then
+            echo "${candidate}"
+            return 0
+        fi
+    done
+    return 1
+}
 
 ensure_print_network() {
     if docker network inspect "${PRINT_NETWORK}" >/dev/null 2>&1; then
@@ -236,28 +259,52 @@ ensure_print_network() {
     docker network create "${PRINT_NETWORK}"
 }
 
+# The backend env is the key the running site already sends. A blank API_KEY
+# takes that value instead of inventing a second key the backend will reject.
+adopt_backend_key() {
+    local backend_env backend_key current
+    backend_env="$(find_backend_env || true)"
+    if [[ -z "${backend_env}" ]]; then
+        echo "==> Backend docker/.env not found. Set BACKEND_ENV_FILE to the b2b-system docker/.env."
+        return 0
+    fi
+    backend_key="$(grep -E '^PRINT_SERVICE_API_KEY=' "${backend_env}" | head -n1 | cut -d= -f2- | tr -d '\r' || true)"
+    if [[ -z "${backend_key}" ]]; then
+        return 0
+    fi
+    current="$(env_value API_KEY)"
+    if [[ "${current}" == "${backend_key}" ]]; then
+        return 0
+    fi
+    set_env_var "API_KEY" "${backend_key}"
+    if [[ -z "${current}" ]]; then
+        echo "==> Set API_KEY from PRINT_SERVICE_API_KEY in ${backend_env}"
+    else
+        echo "==> Updated API_KEY to match PRINT_SERVICE_API_KEY in ${backend_env}"
+    fi
+}
+
 sync_backend_key() {
     local key="$1"
-    if [[ -z "${key}" || ! -f "${BACKEND_ENV}" ]]; then
-        return
+    local backend_env
+    backend_env="$(find_backend_env || true)"
+    if [[ -z "${key}" || -z "${backend_env}" ]]; then
+        return 0
     fi
-    if grep -qE '^PRINT_SERVICE_URL=' "${BACKEND_ENV}"; then
-        sed -i.bak 's|^PRINT_SERVICE_URL=.*|PRINT_SERVICE_URL=http://print-service:8048|' "${BACKEND_ENV}" && rm -f "${BACKEND_ENV}.bak"
+    if grep -qE '^PRINT_SERVICE_URL=' "${backend_env}"; then
+        sed -i.bak 's|^PRINT_SERVICE_URL=.*|PRINT_SERVICE_URL=http://print-service:8048|' "${backend_env}" && rm -f "${backend_env}.bak"
     else
-        echo 'PRINT_SERVICE_URL=http://print-service:8048' >> "${BACKEND_ENV}"
+        echo 'PRINT_SERVICE_URL=http://print-service:8048' >> "${backend_env}"
     fi
     local current=""
-    current="$(grep -E '^PRINT_SERVICE_API_KEY=' "${BACKEND_ENV}" | head -n1 | cut -d= -f2- | tr -d '\r' || true)"
+    current="$(grep -E '^PRINT_SERVICE_API_KEY=' "${backend_env}" | head -n1 | cut -d= -f2- | tr -d '\r' || true)"
     if [[ -z "${current}" ]]; then
-        if grep -qE '^PRINT_SERVICE_API_KEY=' "${BACKEND_ENV}"; then
-            sed -i.bak "s|^PRINT_SERVICE_API_KEY=.*|PRINT_SERVICE_API_KEY=${key}|" "${BACKEND_ENV}" && rm -f "${BACKEND_ENV}.bak"
+        if grep -qE '^PRINT_SERVICE_API_KEY=' "${backend_env}"; then
+            sed -i.bak "s|^PRINT_SERVICE_API_KEY=.*|PRINT_SERVICE_API_KEY=${key}|" "${backend_env}" && rm -f "${backend_env}.bak"
         else
-            echo "PRINT_SERVICE_API_KEY=${key}" >> "${BACKEND_ENV}"
+            echo "PRINT_SERVICE_API_KEY=${key}" >> "${backend_env}"
         fi
-        echo "==> Wrote PRINT_SERVICE_API_KEY into docker/.env"
-    elif [[ "${current}" != "${key}" ]]; then
-        sed -i.bak "s|^PRINT_SERVICE_API_KEY=.*|PRINT_SERVICE_API_KEY=${key}|" "${BACKEND_ENV}" && rm -f "${BACKEND_ENV}.bak"
-        echo "==> Updated PRINT_SERVICE_API_KEY in docker/.env to match API_KEY"
+        echo "==> Wrote PRINT_SERVICE_API_KEY into ${backend_env}"
     fi
 }
 
@@ -344,6 +391,7 @@ if [[ ! -f "${ENV_FILE}" ]]; then
     cp "${ENV_EXAMPLE}" "${ENV_FILE}"
 fi
 
+adopt_backend_key
 ensure_env_var "API_KEY" "$(random_hex)"
 ensure_env_default "PRINT_PORT" "8048"
 ensure_env_default "CUPS_SOCKET" "/run/cups/cups.sock"

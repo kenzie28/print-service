@@ -46,7 +46,7 @@ Send `Idempotency-Key` on every call. The same key and the same file return the 
 
 `X-Api-Key` is required on every `/api/` route. The value is `API_KEY` in `docker/.env`. Keep port 8048 on the internal network.
 
-The konsinyasi backend is the caller. Both compose projects join the Docker network `b2b-print`, and the backend calls `http://print-service:8048` with that same key (`PRINT_SERVICE_API_KEY` in the backend `docker/.env`). `./deploy.sh` creates the network and copies the key across when one side is blank.
+The konsinyasi backend is the caller. Both compose projects join the Docker network `b2b-print`, and the backend calls `http://print-service:8048` with `PRINT_SERVICE_API_KEY` from the backend `docker/.env`. On the server this repo sits next to `b2b-system`. `./deploy.sh` creates the network and uses that backend key as `API_KEY`, so a fresh checkout does not invent a second key.
 
 ## Queues
 
