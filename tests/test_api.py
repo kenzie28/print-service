@@ -56,7 +56,7 @@ def test_open_api_is_refused_when_the_key_is_not_configured(make_client):
         assert health.status_code == 200
 
 
-def test_print_submits_the_file_raw(client, cups_state):
+def test_print_submits_with_lp_destination_and_file(client, cups_state):
     payload = b"\x1b@\x00slip"
     response = post_print(client, payload=payload, title="Invoice 9")
     assert response.status_code == 202
@@ -69,25 +69,28 @@ def test_print_submits_the_file_raw(client, cups_state):
         "replayed": False,
     }
     invocation = read_state(cups_state)["invocations"][0]
-    assert invocation["argv"][:6] == ["-d", "lx-ayu", "-o", "raw", "-t", "Invoice 9"]
-    assert invocation["argv"][6].endswith(".prn")
+    assert invocation["argv"][:2] == ["-d", "lx-ayu"]
+    assert len(invocation["argv"]) == 3
+    assert invocation["argv"][2].endswith(".prn")
+    assert "Invoice 9" not in invocation["argv"]
     assert invocation["file_size"] == len(payload)
     assert invocation["cups_server"] == "/run/cups/cups.sock"
 
 
-def test_title_defaults_to_the_filename_and_strips_control_characters(client, cups_state):
+def test_title_is_not_passed_to_lp(client, cups_state):
     response = post_print(client, name="slip.prn", title="Invoice\n9")
     assert response.status_code == 202
     argv = read_state(cups_state)["invocations"][0]["argv"]
-    assert argv[5] == "Invoice 9"
+    assert argv[:2] == ["-d", "lx-ayu"]
+    assert len(argv) == 3
 
     response = post_print(client, printer="LQ-Minar", name="wide.PRN")
     assert response.status_code == 202
     assert response.json()["job_id"] == "LQ-Minar-43"
     argv = read_state(cups_state)["invocations"][1]["argv"]
     assert argv[1] == "LQ-Minar"
-    assert argv[3] == "raw"
-    assert argv[5] == "wide"
+    assert len(argv) == 3
+    assert argv[2].endswith(".prn")
 
 
 def test_printing_queue_still_accepts_another_job(client, cups_state):
@@ -259,11 +262,13 @@ def test_invalid_idempotency_key(client, cups_state):
     assert read_state(cups_state)["invocations"] == []
 
 
-def test_shell_characters_in_the_title_are_one_argument(client, cups_state):
+def test_shell_characters_in_the_title_are_not_passed_to_lp(client, cups_state):
     response = post_print(client, title="$(touch /tmp/pwned)")
     assert response.status_code == 202
     argv = read_state(cups_state)["invocations"][0]["argv"]
-    assert argv[5] == "$(touch /tmp/pwned)"
+    assert argv[:2] == ["-d", "lx-ayu"]
+    assert len(argv) == 3
+    assert all("pwned" not in part for part in argv)
 
 
 def test_printer_list_marks_queues_missing_from_cups(client):
@@ -332,7 +337,9 @@ def test_diagnostics_return_cups_command_output(make_client, cups_state):
     assert created.status_code == 202
     created_commands = {item["label"]: item for item in created.json()["diagnostics"]["commands"]}
     assert "request id is lx-ayu-43" in created_commands["submit"]["stdout"]
-    assert created_commands["submit"]["argv"][:4] == ["lp", "-d", "lx-ayu", "-o"]
+    assert created_commands["submit"]["argv"][:3] == ["lp", "-d", "lx-ayu"]
+    assert created_commands["submit"]["argv"][3].endswith(".prn")
+    assert len(created_commands["submit"]["argv"]) == 4
     assert "device for lx-ayu:" in created_commands["device"]["stdout"]
 
 

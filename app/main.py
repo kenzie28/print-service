@@ -70,15 +70,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         printer: str = Form(...),
         file: UploadFile = File(...),
-        title: str = Form(default=""),
+        title: str = Form(default=""),  # kept for existing clients; lp does not use it
         idempotency_key: str = Header(default="", alias="Idempotency-Key"),
     ) -> dict:
         allowlist: tuple[str, ...] = request.app.state.printers
         printer = printer.strip()
         _reject_unknown_printer(printer, allowlist)
-        filename = _prn_filename(file)
+        _prn_filename(file)
         data = await _read_upload(file, request.app.state.settings.max_upload_bytes)
-        job_title = _job_title(title, filename)
         key = _idempotency_key(idempotency_key)
         digest = hashlib.sha256(data).hexdigest()
         cups: CupsClient = request.app.state.cups
@@ -114,7 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _require_ready(status)
             path = _write_temp(data)
             try:
-                job_id, submitted_command = cups.submit(printer, path, job_title)
+                job_id, submitted_command = cups.submit(printer, path)
                 submitted = True
             finally:
                 try:
@@ -231,15 +230,6 @@ async def _read_upload(upload: UploadFile, limit: int) -> bytes:
     if not data:
         raise HTTPException(status_code=400, detail="File is empty.")
     return data
-
-
-def _job_title(title: str, filename: str) -> str:
-    source = title.strip() or Path(filename).stem or "print"
-    cleaned = []
-    for char in source:
-        cleaned.append(char if 32 <= ord(char) <= 126 else " ")
-    text = " ".join("".join(cleaned).split())[:80].strip()
-    return text or "print"
 
 
 def _idempotency_key(value: str) -> str:

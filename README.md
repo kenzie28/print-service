@@ -1,11 +1,11 @@
 # Print service
 
-Other services send a raw `.prn` file and a CUPS queue name. This API hands the bytes to that queue unchanged. It does not add printers and it does not wait for the paper to come out. CUPS already has the workstation queues on port 631.
+Other services send a `.prn` file and a CUPS queue name. This API hands that file to the queue the same way the old samba print script did. It does not add printers and it does not wait for the paper to come out. CUPS already has the workstation queues on port 631.
 
-A `.prn` for these Epson pin printers is a finished ESC/P stream. The 9-pin and 24-pin queues would rewrite it if it went through the driver, so every job is submitted as:
+Every job is submitted as:
 
 ```bash
-lp -d lx-ayu -o raw -t "<title>" /path/to/job.prn
+lp -d lx-ayu /path/to/job.prn
 ```
 
 The call returns when CUPS has accepted the job. A dot-matrix page can take a long time, and a printer that is switched off can hold the job. The response includes the queue state. If the queue is disabled or not accepting jobs, the API returns 409 and does not submit.
@@ -86,7 +86,7 @@ lpstat -p
 
 `/healthz` fails when that socket is missing or cupsd will not accept the container. `ls -l` should show a socket. If the mode is not world-accessible, the container still runs as root so it can open a root-owned socket. If CUPS is restarted, the socket inode changes and the mount goes stale. `./deploy.sh --restart` attaches the new socket.
 
-A job that CUPS refuses, including a server that rejects raw printing, comes back as `502` with the `lp` error. The fix is the host CUPS configuration. This service does not rewrite the queues.
+A job that CUPS refuses comes back as `502` with the `lp` error. The fix is the host CUPS configuration. This service does not rewrite the queues.
 
 ## Tests
 

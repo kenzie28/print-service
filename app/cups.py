@@ -213,8 +213,8 @@ class CupsClient:
             }
         return _command_record(args, result)
 
-    def submit(self, printer: str, file_path: Path, title: str) -> tuple[str, dict]:
-        args = ["lp", "-d", printer, "-o", "raw", "-t", title, str(file_path)]
+    def submit(self, printer: str, file_path: Path) -> tuple[str, dict]:
+        args = ["lp", "-d", printer, str(file_path)]
         result = self._run(args)
         record = _command_record(args, result)
         record["label"] = "submit"
