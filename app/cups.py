@@ -127,9 +127,10 @@ def _command_record(args: list[str], result: subprocess.CompletedProcess[str]) -
 
 
 class CupsClient:
-    def __init__(self, cups_server: str, timeout_seconds: int) -> None:
+    def __init__(self, cups_server: str, timeout_seconds: int, samba_script: Path) -> None:
         self.cups_server = cups_server
         self.timeout_seconds = timeout_seconds
+        self.samba_script = samba_script
 
     def _run(self, args: list[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
@@ -214,7 +215,8 @@ class CupsClient:
         return _command_record(args, result)
 
     def submit(self, printer: str, file_path: Path) -> tuple[str, dict]:
-        args = ["lp", "-d", printer, str(file_path)]
+        # Same call as print.py's samba branch: bash print_samba.sh <printer> <file>.
+        args = ["/bin/bash", str(self.samba_script), printer, str(file_path)]
         result = self._run(args)
         record = _command_record(args, result)
         record["label"] = "submit"

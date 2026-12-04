@@ -337,9 +337,12 @@ def test_diagnostics_return_cups_command_output(make_client, cups_state):
     assert created.status_code == 202
     created_commands = {item["label"]: item for item in created.json()["diagnostics"]["commands"]}
     assert "request id is lx-ayu-43" in created_commands["submit"]["stdout"]
-    assert created_commands["submit"]["argv"][:3] == ["lp", "-d", "lx-ayu"]
-    assert created_commands["submit"]["argv"][3].endswith(".prn")
-    assert len(created_commands["submit"]["argv"]) == 4
+    submit_argv = created_commands["submit"]["argv"]
+    assert submit_argv[0] == "/bin/bash"
+    assert submit_argv[1].endswith("print_samba.sh")
+    assert submit_argv[2] == "lx-ayu"
+    assert submit_argv[3].endswith(".prn")
+    assert len(submit_argv) == 4
     assert "device for lx-ayu:" in created_commands["device"]["stdout"]
 
 

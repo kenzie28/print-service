@@ -26,6 +26,7 @@ services:
       PRINT_DIAGNOSTICS: ${PRINT_DIAGNOSTICS:-1}
       DATA_DIR: /data
       PRINTERS_FILE: /app/printers.allow
+      PRINT_SAMBA_SCRIPT: /app/print_samba.sh
     ports:
       - "${PRINT_PORT:-8048}:8048"
     volumes:

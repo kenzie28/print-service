@@ -2,11 +2,13 @@
 
 Other services send a `.prn` file and a CUPS queue name. This API hands that file to the queue the same way the old samba print script did. It does not add printers and it does not wait for the paper to come out. CUPS already has the workstation queues on port 631.
 
-Every job is submitted as:
+Every job is submitted the way `print.py` prints via Samba:
 
 ```bash
-lp -d lx-ayu /path/to/job.prn
+/bin/bash print_samba.sh lx-ayu /path/to/job.prn
 ```
+
+That script runs `lp -d "$1" "$2"`.
 
 The call returns when CUPS has accepted the job. A dot-matrix page can take a long time, and a printer that is switched off can hold the job. The response includes the queue state. If the queue is disabled or not accepting jobs, the API returns 409 and does not submit.
 

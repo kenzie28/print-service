@@ -36,7 +36,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     application = FastAPI(title="Print service")
     application.state.settings = settings
-    application.state.cups = CupsClient(settings.cups_server, settings.lp_timeout_seconds)
+    application.state.cups = CupsClient(
+        settings.cups_server,
+        settings.lp_timeout_seconds,
+        settings.samba_script,
+    )
     application.state.store = IdempotencyStore(
         settings.data_dir / "idempotency.sqlite3",
         settings.idempotency_ttl_hours,

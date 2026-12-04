@@ -12,10 +12,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY docker/printers.allow /app/printers.allow
+COPY print_samba.sh /app/print_samba.sh
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PRINTERS_FILE=/app/printers.allow \
+    PRINT_SAMBA_SCRIPT=/app/print_samba.sh \
     DATA_DIR=/data \
     CUPS_SERVER=/run/cups/cups.sock
 
