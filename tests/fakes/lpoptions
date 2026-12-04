@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+import sys
+
+sys.stdout.write("copies=1 document-format=application/vnd.cups-raw\n")

@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import PRINTER_NAME, Settings, load_allowlist
 from app.cups import CupsClient, CupsRejected, CupsUnavailable, PrinterStatus
+from app.diagnostics import collect_diagnostics
 from app.store import IdempotencyStore
 
 logger = logging.getLogger("print_service")
@@ -88,7 +89,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             claim = store.claim(key, printer, digest)
             if claim.kind == "replay":
                 logger.info("replayed job_id=%s printer=%s", claim.job_id, printer)
-                return _accepted(cups, printer, claim.job_id or "", replayed=True)
+                return _accepted(
+                    cups,
+                    printer,
+                    claim.job_id or "",
+                    replayed=True,
+                    diagnostics=_diagnostics(request, printer, claim.job_id or ""),
+                )
             if claim.kind == "conflict":
                 raise HTTPException(
                     status_code=409,
@@ -107,7 +114,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             _require_ready(status)
             path = _write_temp(data)
             try:
-                job_id = cups.submit(printer, path, job_title)
+                job_id, submitted_command = cups.submit(printer, path, job_title)
                 submitted = True
             finally:
                 try:
@@ -137,7 +144,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             except Exception:
                 logger.exception("idempotency record was not saved after job %s", job_id)
         logger.info("queued job_id=%s printer=%s bytes=%s", job_id, printer, len(data))
-        return _accepted(cups, printer, job_id, replayed=False, status=status)
+        return _accepted(
+            cups,
+            printer,
+            job_id,
+            replayed=False,
+            status=status,
+            diagnostics=_diagnostics(request, printer, job_id, submitted_command),
+        )
 
     @api.get("/printers")
     def list_printers(request: Request) -> dict:
@@ -154,7 +168,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status = request.app.state.cups.job_status(request_id)
         except CupsUnavailable as exc:
             raise HTTPException(status_code=502, detail=exc.message) from exc
-        return {"job_id": request_id, "printer": printer, "status": status}
+        payload = {"job_id": request_id, "printer": printer, "status": status}
+        # DIAG: temporary CUPS dump. Delete with app/diagnostics.py.
+        diagnostics = _diagnostics(request, printer, request_id)
+        if diagnostics is not None:
+            payload["diagnostics"] = diagnostics
+        return payload
 
     application.include_router(api)
     return application
@@ -265,19 +284,53 @@ def _accepted(
     job_id: str,
     replayed: bool,
     status: PrinterStatus | None = None,
+    diagnostics: dict | None = None,
 ) -> dict:
     if status is None:
         try:
             status = cups.get_printer(printer)
         except CupsUnavailable:
             status = PrinterStatus(printer, "unknown", False, False)
-    return {
+    payload = {
         "job_id": job_id,
         "printer": printer,
         "printer_state": status.state,
         "accepting": status.accepting,
         "replayed": replayed,
     }
+    # DIAG: temporary CUPS dump. Delete with app/diagnostics.py.
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
+    return payload
+
+
+def _diagnostics(
+    request: Request,
+    printer: str,
+    job_id: str,
+    submitted: dict | None = None,
+) -> dict | None:
+    # DIAG: temporary. Delete this function with app/diagnostics.py.
+    if not request.app.state.settings.diagnostics:
+        return None
+    report = collect_diagnostics(request.app.state.cups, printer, job_id, submitted)
+    for command in report["commands"]:
+        argv = " ".join(str(part) for part in command.get("argv") or [])
+        logger.info(
+            "diagnostic job_id=%s label=%s rc=%s argv=%s error=%s stdout=%s stderr=%s",
+            job_id,
+            command.get("label", ""),
+            command.get("returncode"),
+            argv,
+            _log_text(command.get("error", "")),
+            _log_text(command.get("stdout", "")),
+            _log_text(command.get("stderr", "")),
+        )
+    return report
+
+
+def _log_text(value: object) -> str:
+    return str(value).replace("\n", "\\n")[:4000]
 
 
 def _printer_from_request_id(request_id: str, allowlist: tuple[str, ...]) -> str:

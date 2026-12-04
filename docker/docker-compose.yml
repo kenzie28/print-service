@@ -22,6 +22,8 @@ services:
       CUPS_SERVER: ${CUPS_SERVER:-/run/cups/cups.sock}
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-20971520}
       IDEMPOTENCY_TTL_HOURS: ${IDEMPOTENCY_TTL_HOURS:-24}
+      # DIAG: temporary CUPS dump on print and job-status responses. Set to 0 to stop.
+      PRINT_DIAGNOSTICS: ${PRINT_DIAGNOSTICS:-1}
       DATA_DIR: /data
       PRINTERS_FILE: /app/printers.allow
     ports:

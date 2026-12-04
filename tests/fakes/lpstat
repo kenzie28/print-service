@@ -5,7 +5,7 @@ from cups_state import accepting_line, job_line, printer_line, select_jobs, upda
 
 
 def parse_args(args):
-    completed = False
+    which = "not-completed"
     action = None
     dest = None
     index = 0
@@ -13,12 +13,15 @@ def parse_args(args):
         arg = args[index]
         if arg == "-W":
             if index + 1 < len(args):
-                completed = args[index + 1] == "completed"
+                which = args[index + 1]
                 index += 2
                 continue
             index += 1
             continue
-        if arg in ("-r", "-p", "-a", "-o"):
+        if arg == "-l":
+            index += 1
+            continue
+        if arg in ("-r", "-p", "-a", "-o", "-v"):
             action = arg
             if arg != "-r" and index + 1 < len(args) and not args[index + 1].startswith("-"):
                 dest = args[index + 1]
@@ -28,11 +31,11 @@ def parse_args(args):
             continue
         dest = arg
         index += 1
-    return action, dest, completed
+    return action, dest, which
 
 
 def main() -> None:
-    action, dest, completed = parse_args(sys.argv[1:])
+    action, dest, which = parse_args(sys.argv[1:])
     outcome = {"code": 1, "stdout": "", "stderr": "lpstat: unknown arguments.\n"}
 
     def mutate(state):
@@ -74,8 +77,29 @@ def main() -> None:
             outcome["stdout"] = "".join(accepting_line(name, printers[name]) + "\n" for name in chosen)
             outcome["stderr"] = ""
             return
+        if action == "-v":
+            if dest is not None and dest not in printers:
+                outcome["stderr"] = f'lpstat: Invalid destination name in list "{dest}".\n'
+                return
+            chosen = [dest] if dest is not None else list(printers)
+            lines = []
+            for name in chosen:
+                uri = printers[name].get("device", f"socket://{name}:9100")
+                lines.append(f"device for {name}: {uri}")
+            outcome["code"] = 0
+            outcome["stdout"] = "".join(line + "\n" for line in lines)
+            outcome["stderr"] = ""
+            return
         if action == "-o":
-            jobs = state.get("jobs_completed" if completed else "jobs_active", [])
+            if which == "completed":
+                jobs = state.get("jobs_completed", [])
+            elif which == "all":
+                jobs = list(state.get("jobs_active", [])) + list(state.get("jobs_completed", []))
+            elif which == "not-completed":
+                jobs = state.get("jobs_active", [])
+            else:
+                outcome["stderr"] = f"lpstat: Unknown jobs type {which}.\n"
+                return
             selected, invalid = select_jobs(dest, jobs, printers)
             if invalid:
                 outcome["stderr"] = f'lpstat: Invalid destination name in list "{dest}".\n'

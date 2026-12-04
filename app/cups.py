@@ -110,12 +110,28 @@ def _job_listed(stdout: str, request_id: str) -> bool:
     return False
 
 
+def _clip(text: str, limit: int = 12000) -> str:
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - limit
+    return f"{text[:limit]}\n… truncated, {omitted} more characters"
+
+
+def _command_record(args: list[str], result: subprocess.CompletedProcess[str]) -> dict:
+    return {
+        "argv": args,
+        "returncode": result.returncode,
+        "stdout": _clip(result.stdout or ""),
+        "stderr": _clip(result.stderr or ""),
+    }
+
+
 class CupsClient:
     def __init__(self, cups_server: str, timeout_seconds: int) -> None:
         self.cups_server = cups_server
         self.timeout_seconds = timeout_seconds
 
-    def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+    def _run(self, args: list[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["CUPS_SERVER"] = self.cups_server
         try:
@@ -125,7 +141,7 @@ class CupsClient:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self.timeout_seconds,
+                timeout=self.timeout_seconds if timeout is None else timeout,
                 env=env,
                 check=False,
             )
@@ -183,8 +199,25 @@ class CupsClient:
         accepting_by_name = _index_accepting(accepting.stdout)
         return PrinterStatus(name, state, enabled, accepting_by_name.get(name, False))
 
-    def submit(self, printer: str, file_path: Path, title: str) -> str:
-        result = self._run(["lp", "-d", printer, "-o", "raw", "-t", title, str(file_path)])
+    def capture(self, args: list[str], timeout: int = 3) -> dict:
+        # DIAG: raw command output for temporary diagnostics. Safe to delete with app/diagnostics.py.
+        try:
+            result = self._run(args, timeout=timeout)
+        except CupsUnavailable as exc:
+            return {
+                "argv": args,
+                "returncode": None,
+                "stdout": "",
+                "stderr": "",
+                "error": exc.message,
+            }
+        return _command_record(args, result)
+
+    def submit(self, printer: str, file_path: Path, title: str) -> tuple[str, dict]:
+        args = ["lp", "-d", printer, "-o", "raw", "-t", title, str(file_path)]
+        result = self._run(args)
+        record = _command_record(args, result)
+        record["label"] = "submit"
         if result.returncode != 0:
             raise CupsRejected(
                 _public_text(result.stderr or result.stdout, "lp failed.")
@@ -197,7 +230,7 @@ class CupsClient:
         number = job_id[len(prefix) :] if job_id.startswith(prefix) else ""
         if not number.isdigit():
             raise CupsRejected("CUPS returned an unexpected job id.")
-        return job_id
+        return job_id, record
 
     def job_status(self, request_id: str) -> str:
         active = self._run(["lpstat", "-o", request_id])
