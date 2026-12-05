@@ -306,46 +306,6 @@ def test_job_status_reads_active_and_completed_history(client, cups_state):
     assert excluded.status_code == 400
 
 
-def test_diagnostics_return_cups_command_output(make_client, cups_state):
-    state = read_state(cups_state)
-    state["jobs_active"] = ["lx-ayu-42"]
-    state["jobs_completed"] = ["lx-ayu-3"]
-    state["next_job"] = 43
-    write_state(cups_state, **state)
-
-    with make_client() as plain:
-        quiet = plain.get("/api/jobs/lx-ayu-42", headers=AUTH)
-    assert quiet.status_code == 200
-    assert "diagnostics" not in quiet.json()
-
-    with make_client(diagnostics=True) as client:
-        status = client.get("/api/jobs/lx-ayu-42", headers=AUTH)
-        created = post_print(client)
-
-    assert status.status_code == 200
-    body = status.json()
-    assert body["status"] == "queued"
-    by_label = {item["label"]: item for item in body["diagnostics"]["commands"]}
-    assert "lx-ayu-42" in by_label["job_active"]["stdout"]
-    assert by_label["job_active"]["returncode"] == 0
-    assert "lx-ayu-42" in by_label["queue_all"]["stdout"]
-    assert "lx-ayu-3" in by_label["queue_all"]["stdout"]
-    assert "device for lx-ayu:" in by_label["device"]["stdout"]
-    assert "PreserveJobHistory" in by_label["server"]["stdout"]
-    assert "unknown" in body["diagnostics"]["note"]
-
-    assert created.status_code == 202
-    created_commands = {item["label"]: item for item in created.json()["diagnostics"]["commands"]}
-    assert "request id is lx-ayu-43" in created_commands["submit"]["stdout"]
-    submit_argv = created_commands["submit"]["argv"]
-    assert submit_argv[0] == "/bin/bash"
-    assert submit_argv[1].endswith("print_samba.sh")
-    assert submit_argv[2] == "lx-ayu"
-    assert submit_argv[3].endswith(".prn")
-    assert len(submit_argv) == 4
-    assert "device for lx-ayu:" in created_commands["device"]["stdout"]
-
-
 def test_trimmed_printer_name(client):
     response = post_print(client, printer=" lx-ayu ")
     assert response.status_code == 202

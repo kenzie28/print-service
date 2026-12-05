@@ -26,10 +26,6 @@ def load_allowlist(path: Path) -> tuple[str, ...]:
     return tuple(names)
 
 
-def _flag(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _positive_int(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -52,7 +48,6 @@ class Settings:
     data_dir: Path
     printers_file: Path
     lp_timeout_seconds: int = 30
-    diagnostics: bool = False
     samba_script: Path = REPO_ROOT / "print_samba.sh"
 
     @classmethod
@@ -67,6 +62,5 @@ class Settings:
             data_dir=Path(os.environ.get("DATA_DIR", str(data_default))),
             printers_file=Path(os.environ.get("PRINTERS_FILE", str(printers_default))),
             lp_timeout_seconds=_positive_int("LP_TIMEOUT_SECONDS", 30),
-            diagnostics=_flag("PRINT_DIAGNOSTICS"),
             samba_script=Path(os.environ.get("PRINT_SAMBA_SCRIPT", str(REPO_ROOT / "print_samba.sh"))),
         )
