@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from app.config import PRINTER_NAME, Settings, load_allowlist
@@ -83,64 +84,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         data = await _read_upload(file, request.app.state.settings.max_upload_bytes)
         key = _idempotency_key(idempotency_key)
         digest = hashlib.sha256(data).hexdigest()
-        cups: CupsClient = request.app.state.cups
-        store: IdempotencyStore = request.app.state.store
-
-        claimed = False
-        if key:
-            claim = store.claim(key, printer, digest)
-            if claim.kind == "replay":
-                logger.info("replayed job_id=%s printer=%s", claim.job_id, printer)
-                return _accepted(cups, printer, claim.job_id or "", replayed=True)
-            if claim.kind == "conflict":
-                raise HTTPException(
-                    status_code=409,
-                    detail="Idempotency-Key was already used for a different file or printer.",
-                )
-            if claim.kind == "in_progress":
-                raise HTTPException(
-                    status_code=409,
-                    detail="A print with this Idempotency-Key is already in progress.",
-                )
-            claimed = True
-
-        submitted = False
-        try:
-            status = cups.get_printer(printer)
-            _require_ready(status)
-            path = _write_temp(data)
-            try:
-                job_id = cups.submit(printer, path)
-                submitted = True
-            finally:
-                try:
-                    os.unlink(path)
-                except OSError:
-                    logger.warning("temp file was not removed")
-        except HTTPException:
-            if claimed and not submitted:
-                store.release(key)
-            raise
-        except CupsRejected as exc:
-            if claimed and not submitted:
-                store.release(key)
-            raise HTTPException(status_code=502, detail=f"CUPS rejected the job: {exc.message}") from exc
-        except CupsUnavailable as exc:
-            if claimed and not submitted:
-                store.release(key)
-            raise HTTPException(status_code=502, detail=exc.message) from exc
-        except Exception:
-            if claimed and not submitted:
-                store.release(key)
-            raise
-
-        if claimed:
-            try:
-                store.complete(key, job_id)
-            except Exception:
-                logger.exception("idempotency record was not saved after job %s", job_id)
-        logger.info("queued job_id=%s printer=%s bytes=%s", job_id, printer, len(data))
-        return _accepted(cups, printer, job_id, replayed=False, status=status)
+        # lp and sqlite run off the event loop. One slow submit must not freeze
+        # /healthz and the rest of the API, which share this single worker.
+        return await run_in_threadpool(
+            _queue_job,
+            request.app.state.cups,
+            request.app.state.store,
+            printer,
+            data,
+            key,
+            digest,
+        )
 
     @api.get("/printers")
     def list_printers(request: Request) -> dict:
@@ -227,6 +181,71 @@ def _idempotency_key(value: str) -> str:
             detail="Idempotency-Key must be 1-200 printable characters.",
         )
     return key
+
+
+def _queue_job(
+    cups: CupsClient,
+    store: IdempotencyStore,
+    printer: str,
+    data: bytes,
+    key: str,
+    digest: str,
+) -> dict:
+    claimed = False
+    if key:
+        claim = store.claim(key, printer, digest)
+        if claim.kind == "replay":
+            logger.info("replayed job_id=%s printer=%s", claim.job_id, printer)
+            return _accepted(cups, printer, claim.job_id or "", replayed=True)
+        if claim.kind == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency-Key was already used for a different file or printer.",
+            )
+        if claim.kind == "in_progress":
+            raise HTTPException(
+                status_code=409,
+                detail="A print with this Idempotency-Key is already in progress.",
+            )
+        claimed = True
+
+    submitted = False
+    try:
+        status = cups.get_printer(printer)
+        _require_ready(status)
+        path = _write_temp(data)
+        try:
+            job_id = cups.submit(printer, path)
+            submitted = True
+        finally:
+            try:
+                os.unlink(path)
+            except OSError:
+                logger.warning("temp file was not removed")
+    except HTTPException:
+        if claimed and not submitted:
+            store.release(key)
+        raise
+    except CupsRejected as exc:
+        if claimed and not submitted:
+            store.release(key)
+        raise HTTPException(status_code=502, detail=f"CUPS rejected the job: {exc.message}") from exc
+    except CupsUnavailable as exc:
+        if claimed and not submitted:
+            store.release(key)
+        raise HTTPException(status_code=502, detail=exc.message) from exc
+    except Exception:
+        if claimed and not submitted:
+            store.release(key)
+        raise
+
+    if claimed:
+        try:
+            store.complete(key, job_id)
+        except Exception:
+            logger.exception("idempotency record was not saved after job %s", job_id)
+    logger.info("queued job_id=%s printer=%s bytes=%s", job_id, printer, len(data))
+    return _accepted(cups, printer, job_id, replayed=False, status=status)
 
 
 def _require_ready(status: PrinterStatus) -> None:

@@ -3,8 +3,9 @@
 # Deploy the print service.
 # =============================================================================
 # Builds and starts the API that submits raw .prn files to the CUPS queues
-# on this machine. The host socket (default /run/cups/cups.sock) is mounted
-# into the container. Idempotency data is kept in the print-data volume.
+# on this machine. The host CUPS directory (default /run/cups) is mounted
+# into the container, so a socket cupsd recreates stays visible.
+# Idempotency data is kept in the print-data volume.
 #
 # Usage:
 #   ./deploy.sh              # build the image and start
@@ -209,14 +210,32 @@ load_env_exports() {
     API_KEY="$(env_value API_KEY)"
     PRINT_PORT="$(env_value PRINT_PORT 8048)"
     CUPS_SOCKET="$(env_value CUPS_SOCKET /run/cups/cups.sock)"
+    CUPS_RUN_DIR="$(env_value CUPS_RUN_DIR "$(dirname "${CUPS_SOCKET}")")"
     CUPS_SERVER="$(env_value CUPS_SERVER /run/cups/cups.sock)"
     MAX_UPLOAD_BYTES="$(env_value MAX_UPLOAD_BYTES 20971520)"
     IDEMPOTENCY_TTL_HOURS="$(env_value IDEMPOTENCY_TTL_HOURS 24)"
     PYTHON_IMAGE="$(env_value PYTHON_IMAGE public.ecr.aws/docker/library/python:3.12-slim)"
-    export API_KEY PRINT_PORT CUPS_SOCKET CUPS_SERVER MAX_UPLOAD_BYTES IDEMPOTENCY_TTL_HOURS PYTHON_IMAGE
+    export API_KEY PRINT_PORT CUPS_SOCKET CUPS_RUN_DIR CUPS_SERVER MAX_UPLOAD_BYTES IDEMPOTENCY_TTL_HOURS PYTHON_IMAGE
 }
 
 require_cups_socket() {
+    if [[ -d "${CUPS_SOCKET}" && ! -L "${CUPS_SOCKET}" ]]; then
+        echo "Error: ${CUPS_SOCKET} is a directory, so CUPS cannot create its socket." >&2
+        echo "Stop the print container, remove that directory, then start CUPS again." >&2
+        case "${CUPS_SOCKET}" in
+            /run/cups/*|/var/run/cups/*)
+                echo "  docker stop print-service" >&2
+                echo "  rm -rf ${CUPS_SOCKET}" >&2
+                echo "  systemctl restart cups.socket cups.service" >&2
+                ;;
+        esac
+        exit 1
+    fi
+    if [[ ! -d "${CUPS_RUN_DIR}" ]]; then
+        echo "Error: CUPS directory ${CUPS_RUN_DIR} is not present." >&2
+        echo "Run this on the machine where the printers are already in CUPS." >&2
+        exit 1
+    fi
     if [[ ! -S "${CUPS_SOCKET}" ]]; then
         echo "Error: CUPS socket ${CUPS_SOCKET} is not present." >&2
         echo "Run this on the machine where the printers are already in CUPS." >&2
@@ -395,6 +414,7 @@ adopt_backend_key
 ensure_env_var "API_KEY" "$(random_hex)"
 ensure_env_default "PRINT_PORT" "8048"
 ensure_env_default "CUPS_SOCKET" "/run/cups/cups.sock"
+ensure_env_default "CUPS_RUN_DIR" "$(dirname "$(env_value CUPS_SOCKET /run/cups/cups.sock)")"
 ensure_env_default "CUPS_SERVER" "/run/cups/cups.sock"
 ensure_env_default "MAX_UPLOAD_BYTES" "20971520"
 ensure_env_default "IDEMPOTENCY_TTL_HOURS" "24"
@@ -424,7 +444,7 @@ echo "=============================================="
 echo "Deploying print service"
 echo "=============================================="
 echo "API:    http://localhost:$(env_value PRINT_PORT 8048)"
-echo "CUPS:   ${CUPS_SOCKET}"
+echo "CUPS:   ${CUPS_RUN_DIR} (socket ${CUPS_SOCKET})"
 if [[ "${DO_BUILD}" == true ]]; then
     echo "Mode:   --build"
 else

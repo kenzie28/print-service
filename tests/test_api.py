@@ -31,6 +31,55 @@ def test_healthz_does_not_require_an_api_key(client):
     assert response.json() == {"status": "ok"}
 
 
+def test_health_probe_uses_a_short_cups_timeout(monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from app.cups import CupsClient
+
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["args"] = args
+        seen["timeout"] = kwargs["timeout"]
+        return subprocess.CompletedProcess(args, 0, stdout="scheduler is running\n", stderr="")
+
+    monkeypatch.setattr("app.cups.subprocess.run", fake_run)
+    running, detail = CupsClient("/run/cups/cups.sock", 30, Path("print_samba.sh")).scheduler_running()
+    assert (running, detail) == (True, "scheduler is running")
+    assert seen["args"] == ["lpstat", "-r"]
+    assert seen["timeout"] == 3
+
+
+def test_a_slow_submit_still_answers_healthz(client, monkeypatch):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+    real_submit = client.app.state.cups.submit
+
+    def slow_submit(printer, path):
+        started.set()
+        assert release.wait(5)
+        return real_submit(printer, path)
+
+    monkeypatch.setattr(client.app.state.cups, "submit", slow_submit)
+    outcome = {}
+
+    def send():
+        outcome["response"] = post_print(client)
+
+    worker = threading.Thread(target=send)
+    worker.start()
+    assert started.wait(5)
+    health = client.get("/healthz", timeout=3)
+    release.set()
+    worker.join(5)
+    assert not worker.is_alive()
+    assert health.status_code == 200
+    assert outcome["response"].status_code == 202
+
+
 def test_healthz_reports_a_stopped_scheduler(client, cups_state):
     state = read_state(cups_state)
     state["scheduler_running"] = False

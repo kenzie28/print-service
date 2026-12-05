@@ -1,7 +1,8 @@
 # Print service. One API process that submits raw .prn files to the CUPS
-# queues on this machine. The host CUPS socket is mounted in so lp is a
-# local client. printers.allow is mounted so a queue can be added with
-# ./deploy.sh --restart.
+# queues on this machine. The host CUPS runtime directory is mounted in so
+# lp is a local client and a socket cupsd recreates is visible without
+# restarting this container. printers.allow is mounted so a queue can be
+# added with ./deploy.sh --restart.
 
 name: docker-print-service
 
@@ -28,11 +29,13 @@ services:
     ports:
       - "${PRINT_PORT:-8048}:8048"
     volumes:
-      # Do not let Compose create a directory here when cupsd is down.
-      # A directory at this path stops cupsd from creating the socket later.
+      # Mount the directory, not cups.sock. A file mount keeps the inode from
+      # container start, so the next cupsd restart leaves lp talking to a
+      # deleted socket until this container is recreated. Do not create the
+      # host path: a directory at cups.sock stops cupsd from listening.
       - type: bind
-        source: ${CUPS_SOCKET:-/run/cups/cups.sock}
-        target: /run/cups/cups.sock
+        source: ${CUPS_RUN_DIR:-/run/cups}
+        target: /run/cups
         bind:
           create_host_path: false
       - print-data:/data

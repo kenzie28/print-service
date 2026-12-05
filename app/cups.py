@@ -5,6 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REQUEST_ID = re.compile(r"request id is (\S+)", re.IGNORECASE)
+# Docker's healthcheck stops waiting at 5s. Stay under that so a wedged
+# scheduler frees the worker instead of holding it for the full lp timeout.
+SCHEDULER_PROBE_SECONDS = 3
 MISSING_MARKERS = (
     "invalid destination",
     "unknown destination",
@@ -116,7 +119,7 @@ class CupsClient:
         self.timeout_seconds = timeout_seconds
         self.samba_script = samba_script
 
-    def _run(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+    def _run(self, args: list[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["CUPS_SERVER"] = self.cups_server
         try:
@@ -126,7 +129,7 @@ class CupsClient:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=self.timeout_seconds,
+                timeout=self.timeout_seconds if timeout is None else timeout,
                 env=env,
                 check=False,
             )
@@ -145,7 +148,10 @@ class CupsClient:
 
     def scheduler_running(self) -> tuple[bool, str]:
         try:
-            result = self._run(["lpstat", "-r"])
+            result = self._run(
+                ["lpstat", "-r"],
+                timeout=min(SCHEDULER_PROBE_SECONDS, self.timeout_seconds),
+            )
         except CupsUnavailable as exc:
             return False, exc.message
         text = _public_text(result.stdout or result.stderr, "CUPS scheduler is not running.")

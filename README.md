@@ -86,7 +86,9 @@ lpstat -r
 lpstat -p
 ```
 
-`/healthz` fails when that socket is missing or cupsd will not accept the container. `ls -l` should show a socket. If the mode is not world-accessible, the container still runs as root so it can open a root-owned socket. If CUPS is restarted, the socket inode changes and the mount goes stale. `./deploy.sh --restart` attaches the new socket.
+The container bind-mounts `/run/cups`, not the socket file. cupsd deletes and recreates `cups.sock` when it restarts. A mount of the file would keep the old inode, and `lpstat` would keep reporting `Scheduler is not running` until the container was recreated. The directory mount shows the new socket while this process stays up. `/healthz` returns 503 only while the scheduler is actually unreachable, and the next probe succeeds when cupsd is back. `ls -l` should show a socket. If the mode is not world-accessible, the container still runs as root so it can open a root-owned socket.
+
+If `ls -l` shows that `/run/cups/cups.sock` is a directory, an older container created it while cupsd was down and cupsd can no longer listen. Stop `print-service`, remove that directory, start CUPS, then run `./deploy.sh` again.
 
 A job that CUPS refuses comes back as `502` with the `lp` error. The fix is the host CUPS configuration. This service does not rewrite the queues.
 
