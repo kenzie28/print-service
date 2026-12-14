@@ -240,6 +240,13 @@ require_cups_socket() {
         echo "Error: CUPS socket ${CUPS_SOCKET} is not present." >&2
         echo "Run this on the machine where the printers are already in CUPS." >&2
         echo "Check: ls -l ${CUPS_SOCKET}" >&2
+        echo "Fix:   sudo ${SCRIPT_DIR}/ensure-cups.sh" >&2
+        exit 1
+    fi
+    if command -v lpstat >/dev/null 2>&1 \
+        && ! CUPS_SERVER="${CUPS_SOCKET}" lpstat -r 2>/dev/null | grep -qi 'scheduler is running'; then
+        echo "Error: the socket exists but the CUPS scheduler is not running." >&2
+        echo "Fix:   sudo ${SCRIPT_DIR}/ensure-cups.sh" >&2
         exit 1
     fi
 }
