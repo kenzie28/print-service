@@ -251,9 +251,9 @@ require_cups_socket() {
     fi
 }
 
-PRINT_NETWORK="b2b-print"
+PRINT_NETWORK="konsinyasi-print"
 
-# This repo is deployed beside b2b-system, not inside it. The nested path
+# This repo is deployed beside konsinyasi, not inside it. The nested path
 # still works when print-service lives in that checkout.
 find_backend_env() {
     local candidate
@@ -263,9 +263,7 @@ find_backend_env() {
     fi
     candidates+=(
         "${SCRIPT_DIR}/../../docker/.env"
-        "${SCRIPT_DIR}/../../b2b-system/docker/.env"
         "${SCRIPT_DIR}/../../konsinyasi/docker/.env"
-        "/root/b2b-system/docker/.env"
         "/root/konsinyasi/docker/.env"
     )
     for candidate in "${candidates[@]}"; do
@@ -291,7 +289,7 @@ adopt_backend_key() {
     local backend_env backend_key current
     backend_env="$(find_backend_env || true)"
     if [[ -z "${backend_env}" ]]; then
-        echo "==> Backend docker/.env not found. Set BACKEND_ENV_FILE to the b2b-system docker/.env."
+        echo "==> Backend docker/.env not found. Set BACKEND_ENV_FILE to the konsinyasi docker/.env."
         return 0
     fi
     backend_key="$(grep -E '^PRINT_SERVICE_API_KEY=' "${backend_env}" | head -n1 | cut -d= -f2- | tr -d '\r' || true)"

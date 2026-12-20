@@ -46,7 +46,7 @@ services:
         bind:
           create_host_path: false
     networks:
-      - b2b-print
+      - konsinyasi-print
     healthcheck:
       test:
         [
@@ -64,6 +64,6 @@ volumes:
   print-data:
 
 networks:
-  b2b-print:
-    name: b2b-print
+  konsinyasi-print:
+    name: konsinyasi-print
     external: true
